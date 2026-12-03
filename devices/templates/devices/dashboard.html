@@ -1,0 +1,45 @@
+{% extends 'devices/base.html' %}
+
+{% block title %}Dashboard | NetPulse{% endblock %}
+
+{% block content %}
+<section class="page-heading">
+    <div>
+        <p class="eyebrow">NETWORK OVERVIEW</p>
+        <h1>Dashboard</h1>
+        <p class="intro">A live summary of the devices in your network inventory.</p>
+    </div>
+    <a class="button button-primary" href="{% url 'admin:devices_device_add' %}">Add Device</a>
+</section>
+
+<section class="stats-grid" aria-label="Device summary">
+    <article class="stat-card">
+        <span class="stat-label">Total devices</span>
+        <strong class="stat-value">{{ total_devices }}</strong>
+        <span class="stat-note">In your inventory</span>
+    </article>
+    <article class="stat-card">
+        <span class="stat-label">Online</span>
+        <strong class="stat-value stat-online">{{ online_devices }}</strong>
+        <span class="stat-note">Reporting online</span>
+    </article>
+    <article class="stat-card">
+        <span class="stat-label">Offline</span>
+        <strong class="stat-value stat-offline">{{ offline_devices }}</strong>
+        <span class="stat-note">Currently offline</span>
+    </article>
+    <article class="stat-card">
+        <span class="stat-label">Locations</span>
+        <strong class="stat-value">{{ location_count }}</strong>
+        <span class="stat-note">Distinct sites</span>
+    </article>
+</section>
+
+<section class="panel dashboard-callout">
+    <div>
+        <h2>Manage your network inventory</h2>
+        <p>Review device details, search the inventory, or add a device through Django Admin.</p>
+    </div>
+    <a class="text-link" href="{% url 'device_list' %}">View device inventory <span aria-hidden="true">&rarr;</span></a>
+</section>
+{% endblock %}

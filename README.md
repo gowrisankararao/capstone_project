@@ -49,4 +49,8 @@ Run the service tests from the project root:
 ```bash
 python -m pytest -q
 ```
+
+## Independent Django implementation
+
+This branch also contains an independent Django implementation at the repository root. It uses its own SQLite database, Django templates, and Django Admin; it does not integrate with the FastAPI service above. See [DJANGO-README.md](./DJANGO-README.md) for setup, dashboard, inventory, seeding, and test instructions. Run it from the repository root with `python manage.py runserver 127.0.0.1:8085`.
 # capstone_project
