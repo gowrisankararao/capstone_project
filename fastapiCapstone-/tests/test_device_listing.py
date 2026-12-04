@@ -4,7 +4,9 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
+from app.auth import get_current_user
 from app.dependencies import get_device_service
+from app.db.models import UserRow
 from app.main import request_id_middleware
 from app.models import DeviceCreate
 from app.repositories.device_repository import InMemoryDeviceRepository
@@ -37,6 +39,13 @@ def make_app() -> FastAPI:
 	app.include_router(devices_router)
 	app.middleware("http")(request_id_middleware)
 	app.dependency_overrides[get_device_service] = make_service
+	app.dependency_overrides[get_current_user] = lambda: UserRow(
+		id=1,
+		username="test-viewer",
+		hashed_password="unused",
+		role="viewer",
+		is_active=True,
+	)
 	return app
 
 

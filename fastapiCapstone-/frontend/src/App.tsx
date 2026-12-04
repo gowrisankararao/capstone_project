@@ -1,4 +1,8 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
+
+import { apiRequest, ApiError } from "./api/client";
+import { AuthProvider, useAuth, useOptionalAuth } from "./auth/AuthContext";
+import { LoginPage } from "./auth/LoginPage";
 
 type DeviceStatus = "online" | "offline";
 type DeviceType = "router" | "switch" | "server";
@@ -151,46 +155,29 @@ function isLatestDeviceAlert(value: unknown): value is LatestDeviceAlert {
   );
 }
 
-async function getResponseError(response: Response, label: string): Promise<Error> {
-  let detail = `HTTP ${response.status}`;
-  try {
-    const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null && "detail" in body) {
-      if (typeof body.detail === "string") {
-        detail = body.detail;
-      }
-    }
-  } catch {
-    // Keep the HTTP status when the server does not return JSON.
-  }
-  return new Error(`${label}: ${detail}`);
+export default function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedApp />
+    </AuthProvider>
+  );
 }
 
-async function responseError(response: Response): Promise<string> {
-  try {
-    const body: unknown = await response.json();
-    if (typeof body === "object" && body !== null && "detail" in body) {
-      const detail = body.detail;
-      if (typeof detail === "string") {
-        return detail;
-      }
-      if (Array.isArray(detail)) {
-        return detail
-          .map((item) =>
-            typeof item === "object" && item !== null && "msg" in item
-              ? String(item.msg)
-              : "Invalid field",
-          )
-          .join(" ");
-      }
-    }
-  } catch {
-    return `Request failed with HTTP ${response.status}.`;
-  }
-  return `Request failed with HTTP ${response.status}.`;
+function AuthenticatedApp() {
+  const auth = useOptionalAuth();
+  return auth?.token && auth.user ? (
+    <Dashboard key={auth.user.id} />
+  ) : (
+    <LoginPage />
+  );
 }
 
-function App() {
+function Dashboard() {
+  const auth = useAuth();
+  if (!auth.token || !auth.user) {
+    throw new Error("Dashboard requires an authenticated session.");
+  }
+  const { token, user, isAdmin, logout, onUnauthorized } = auth;
   const [devices, setDevices] = useState<Device[]>([]);
   const [summary, setSummary] = useState<DeviceSummary | null>(null);
   const [analytics, setAnalytics] = useState<DeviceAnalytics | null>(null);
@@ -204,9 +191,20 @@ function App() {
   const [draft, setDraft] = useState<DeviceDraft>(emptyDraft);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [statusUpdating, setStatusUpdating] = useState<string | null>(null);
+  const writeControllers = useRef(new Set<AbortController>());
+
+  useEffect(
+    () => () => {
+      writeControllers.current.forEach((controller) => controller.abort());
+      writeControllers.current.clear();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!isFormOpen) {
@@ -237,10 +235,15 @@ function App() {
       if (typeFilter !== "all") params.set("device_type", typeFilter);
       const query = params.size > 0 ? `?${params.toString()}` : "";
 
+      const requestOptions = {
+        token,
+        onUnauthorized,
+        signal: controller.signal,
+      };
       const results = await Promise.allSettled([
-        fetch(`/devices${query}`, { signal: controller.signal }),
-        fetch("/devices/summary", { signal: controller.signal }),
-        fetch("/analytics/devices", { signal: controller.signal }),
+        apiRequest(`/devices${query}`, requestOptions),
+        apiRequest("/devices/summary", requestOptions),
+        apiRequest("/analytics/devices", requestOptions),
       ]);
 
       if (controller.signal.aborted) {
@@ -256,13 +259,6 @@ function App() {
           deviceResult.value,
           summaryResult.value,
         ];
-        if (!deviceResponse.ok) {
-          throw await getResponseError(deviceResponse, "Device service failed");
-        }
-        if (!summaryResponse.ok) {
-          throw await getResponseError(summaryResponse, "Summary service failed");
-        }
-
         const [devicePayload, summaryPayload]: [unknown, unknown] =
           await Promise.all([deviceResponse.json(), summaryResponse.json()]);
         if (!Array.isArray(devicePayload) || !devicePayload.every(isDevice)) {
@@ -286,12 +282,6 @@ function App() {
         if (analyticsResult.status === "rejected") {
           throw analyticsResult.reason;
         }
-        if (!analyticsResult.value.ok) {
-          throw await getResponseError(
-            analyticsResult.value,
-            "Device analytics failed",
-          );
-        }
         const analyticsPayload: unknown = await analyticsResult.value.json();
         if (!isDeviceAnalytics(analyticsPayload)) {
           throw new Error("Analytics service returned an unexpected response.");
@@ -309,7 +299,44 @@ function App() {
 
     void loadDashboard();
     return () => controller.abort();
-  }, [search, statusFilter, typeFilter, refreshKey]);
+  }, [search, statusFilter, typeFilter, refreshKey, token, onUnauthorized]);
+
+  async function updateDeviceStatus(device: Device, status: DeviceStatus) {
+    setError(null);
+    setStatusUpdating(device.device_id);
+    const controller = new AbortController();
+    writeControllers.current.add(controller);
+    try {
+      await apiRequest(`/devices/${encodeURIComponent(device.device_id)}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+        token,
+        onUnauthorized,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setDevices((current) =>
+        current.map((item) =>
+          item.device_id === device.device_id ? { ...item, status } : item,
+        ),
+      );
+      setRefreshKey((key) => key + 1);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) return;
+      if (reason instanceof Error && reason.name === "AbortError") return;
+      if (reason instanceof ApiError && reason.status === 403) {
+        setPermissionError(reason.message);
+        return;
+      }
+      if (reason instanceof Error) {
+        setError(reason.message || "Unable to update device status.");
+      }
+    } finally {
+      writeControllers.current.delete(controller);
+      if (!controller.signal.aborted) setStatusUpdating(null);
+    }
+  }
 
   async function registerDevice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -328,17 +355,19 @@ function App() {
     }
 
     setSubmitting(true);
+    const controller = new AbortController();
+    writeControllers.current.add(controller);
 
     try {
-      const response = await fetch("/devices", {
+      const response = await apiRequest("/devices", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
+        token,
+        onUnauthorized,
+        signal: controller.signal,
       });
-      if (!response.ok) {
-        setFormError(await responseError(response));
-        return;
-      }
+      if (controller.signal.aborted) return;
 
       const responseBody: unknown = await response.json();
       if (!isDevice(responseBody)) {
@@ -353,15 +382,24 @@ function App() {
       setTypeFilter("all");
       setRefreshKey((key) => key + 1);
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        return;
+      }
+      if (reason instanceof Error && reason.name === "AbortError") {
+        return;
+      }
+      if (reason instanceof ApiError && reason.status === 403) {
+        setPermissionError(reason.message);
+        return;
+      }
       if (reason instanceof Error) {
         setFormError(
-          reason instanceof TypeError
-            ? "Unable to reach the NetPulse API. Check the connection and try again."
-            : reason.message || "Unable to register the device.",
+          reason.message || "Unable to register the device.",
         );
       }
     } finally {
-      setSubmitting(false);
+      writeControllers.current.delete(controller);
+      if (!controller.signal.aborted) setSubmitting(false);
     }
   }
 
@@ -391,11 +429,29 @@ function App() {
         </a>
         <div className="system-status">
           <span className="live-dot" aria-hidden="true" />
-          Network overview
+          <span className="user-identity">
+            <span>{user.username}</span> <span className="role-label">{user.role}</span>
+          </span>
+          <button className="logout-button" type="button" onClick={logout}>
+            Log out
+          </button>
         </div>
       </header>
 
       <section className="dashboard" aria-labelledby="page-title">
+        {permissionError && (
+          <div className="permission-banner" role="alert">
+            <span>{permissionError}</span>
+            <button
+              className="permission-dismiss"
+              type="button"
+              onClick={() => setPermissionError(null)}
+              aria-label="Dismiss permission message"
+            >
+              ×
+            </button>
+          </div>
+        )}
         <div className="page-heading">
           <div>
             <p className="eyebrow">OVERVIEW</p>
@@ -407,12 +463,12 @@ function App() {
             Live inventory
           </div>
         </div>
-        <div className="dashboard-actions">
+        {isAdmin && <div className="dashboard-actions">
           <button className="primary-button add-device-button" type="button" onClick={openRegistrationForm}>
             <span aria-hidden="true">+</span>
             Add Device
           </button>
-        </div>
+        </div>}
         {success && <p className="form-feedback form-success" role="status">{success}</p>}
 
         {error ? (
@@ -533,6 +589,7 @@ function App() {
                         <th scope="col">Type</th>
                         <th scope="col">IP address</th>
                         <th scope="col">Status</th>
+                        {isAdmin && <th scope="col">Update status</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -557,6 +614,28 @@ function App() {
                               {device.status}
                             </span>
                           </td>
+                          {isAdmin && (
+                            <td>
+                              <label className="sr-only" htmlFor={`status-${device.device_id}`}>
+                                Update {device.name} status
+                              </label>
+                              <select
+                                id={`status-${device.device_id}`}
+                                className="status-select"
+                                value={device.status}
+                                disabled={statusUpdating === device.device_id}
+                                onChange={(event) =>
+                                  void updateDeviceStatus(
+                                    device,
+                                    event.target.value as DeviceStatus,
+                                  )
+                                }
+                              >
+                                <option value="online">Online</option>
+                                <option value="offline">Offline</option>
+                              </select>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -892,5 +971,3 @@ function SummaryCard({
     </article>
   );
 }
-
-export default App;
