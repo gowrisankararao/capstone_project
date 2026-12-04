@@ -8,8 +8,10 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.auth import get_current_user
 from app.db.database import Base, get_session
 import app.db.models
+from app.db.models import UserRow
 from app.db.models import AlertRow, DeviceRow
 from app.main import app
 
@@ -142,6 +144,17 @@ def use_test_sessions(monkeypatch, session_factory) -> None:
 			session.close()
 
 	monkeypatch.setitem(app.dependency_overrides, get_session, get_test_session)
+	monkeypatch.setitem(
+		app.dependency_overrides,
+		get_current_user,
+		lambda: UserRow(
+			id=1,
+			username="test-viewer",
+			hashed_password="unused",
+			role="viewer",
+			is_active=True,
+		),
+	)
 
 
 def test_analytics_grouped_totals_and_alert_counts(
@@ -226,6 +239,7 @@ def test_analytics_endpoint_returns_json_and_request_id(
 		status_code, headers, body = asgi_get("/analytics/devices")
 	finally:
 		monkeypatch.delitem(app.dependency_overrides, get_session)
+		monkeypatch.delitem(app.dependency_overrides, get_current_user)
 
 	assert status_code == 200
 	assert headers["x-request-id"] == "analytics-test-request"
